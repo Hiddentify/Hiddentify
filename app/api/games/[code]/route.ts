@@ -59,10 +59,19 @@ export async function GET(request:Request,{params}:{params:Promise<{code:string}
     const correctBallots=rows.filter(player=>{const targets=parseAccusation(player.accusation);return targets.length===culpritPlayerIds.length&&targets.every((id,index)=>id===culpritPlayerIds[index])}).length;
     const requiredVotes=Math.floor(totalVotes/2)+1,detectivesWin=correctBallots>=requiredVotes;
     const solution=auth.session.status==="revealed"&&mystery?{culprits:culpritIndices.map((roleIndex,index)=>({playerId:culpritPlayers[index]?.id??"",playerName:culpritPlayers[index]?.name??(language==="sq"?"Lojtar i panjohur":"Unknown player"),character:mystery.roles[roleIndex].characterName})),motive:mystery.motive,method:mystery.method,twist:mystery.twist,timeline:mystery.timeline,inspiration:mystery.inspiration??null,detectivesWin,correctBallots,totalVotes,requiredVotes}:null;
+    let discussion:{enabled:boolean;messages:{id:string;senderPlayerId:string;senderName:string;body:string;createdAt:string}[]}={enabled:false,messages:[]};
+    if(auth.session.status==="playing"&&auth.session.phase>=votingPhase(mode)){
+      try{
+        const recent=await db.prepare("SELECT id,sender_player_id,body,created_at FROM final_discussion_messages WHERE session_id=? ORDER BY created_at DESC,id DESC LIMIT 100").bind(auth.session.id).all<{id:string;sender_player_id:string;body:string;created_at:string}>();
+        discussion={enabled:true,messages:recent.results.reverse().map(message=>({id:message.id,senderPlayerId:message.sender_player_id,senderName:rows.find(row=>row.id===message.sender_player_id)?.name??"Player",body:message.body,createdAt:message.created_at}))};
+      }catch(error){
+        if((error as {code?:string})?.code!=="42P01")logServerError("final_discussion_sync_failed",error,request);
+      }
+    }
     return Response.json({
       room:{code:auth.session.code,status:auth.session.status,phase:auth.session.phase,killerCount,maxKillers:maxKillerCount(rows.length),mode,votingPhase:votingPhase(mode),evidencePackets:mystery?.evidence.length??votingPhase(mode)},
       me:{id:auth.player.id,name:auth.player.name,isHost:Boolean(auth.player.is_host),role:ownRole,accusation:auth.player.accusation,accusationSubmitted:Boolean(auth.player.accusation),actions:ownActions,currentAction:ownActions.find(action=>action.phase===auth.session.phase)??null,abilityUse:ownAbilityUse?{abilityId:ownAbilityUse.ability_id,result:abilityResultText,targetCharacter:targetCharacter(ownAbilityUse.target_player_id),createdAt:ownAbilityUse.created_at}:null,interrogationUsed:interrogationRows.some(channel=>channel.initiator_player_id===auth.player.id)},
-      players,interrogations,case:mystery?{title:mystery.title,setting:mystery.setting,victim:mystery.victim,incident:mystery.incident,evidence:mystery.evidence.slice(0,auth.session.phase)}:null,
+      players,interrogations,discussion,case:mystery?{title:mystery.title,setting:mystery.setting,victim:mystery.victim,incident:mystery.incident,evidence:mystery.evidence.slice(0,auth.session.phase)}:null,
       roundActions:{submitted:mode==="detective"?currentActions.length:0,total:mode==="detective"?rows.length:0},publicEvents,solution,allSubmitted:rows.length>=3&&rows.every(player=>Boolean(player.accusation)),
     },{headers:noStoreHeaders});
   }catch(error){

@@ -128,6 +128,22 @@ export async function POST(request:Request,{params}:{params:Promise<{code:string
       await db.prepare("INSERT INTO player_actions (id,session_id,player_id,phase,action_type,target_player_id,result,public_effect) VALUES (?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),auth.session.id,auth.player.id,auth.session.phase,body.actionType,targetActions.includes(body.actionType)?body.targetPlayerId??null:null,resolution.result,resolution.publicEffect).run();
       await notifyRoomChanged(code);return Response.json({ok:true},{headers:noStoreHeaders});
     }
+    if(body.action==="send_discussion_message"){
+      if(auth.session.status!=="playing"||auth.session.phase<votingPhase(auth.session.game_mode))return Response.json({error:"Final discussion is not open."},{status:409,headers:noStoreHeaders});
+      const message=cleanMessage(body.message);
+      if(!message)return Response.json({error:"Write a message before sending it."},{status:400,headers:noStoreHeaders});
+      try{
+        const result=await db.prepare(`INSERT INTO final_discussion_messages(id,session_id,sender_player_id,body)
+          SELECT ?,s.id,?,? FROM game_sessions s WHERE s.id=? AND s.status='playing' AND s.phase>=?
+          AND NOT EXISTS(SELECT 1 FROM final_discussion_messages WHERE sender_player_id=? AND created_at>now()-interval '1 second')`)
+          .bind(crypto.randomUUID(),auth.player.id,message,auth.session.id,votingPhase(auth.session.game_mode),auth.player.id).run();
+        if(result.meta.changes===0)return Response.json({error:"Please wait before sending another message."},{status:429,headers:noStoreHeaders});
+      }catch(error){
+        if((error as {code?:string})?.code==="42P01")return Response.json({error:"Room discussion is not configured yet."},{status:503,headers:noStoreHeaders});
+        throw error;
+      }
+      await notifyRoomChanged(code);return Response.json({ok:true},{headers:noStoreHeaders});
+    }
     if(body.action==="accuse"){
       if(auth.session.status!=="playing"||auth.session.phase<votingPhase(auth.session.game_mode))return Response.json({error:"Accusations are not open yet."},{status:409,headers:noStoreHeaders});
       if(!auth.session.case_json)return Response.json({error:"The case file is unavailable."},{status:409,headers:noStoreHeaders});
